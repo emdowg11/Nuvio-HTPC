@@ -5353,7 +5353,34 @@ private:
             recordNuvioConfiguredOptions = true;
 
             // Required for safe ownership of an embedded mpv surface in Nuvio.
-            setMpvOptionStringLocked("config", "no");
+            // fork:personal - in Full mode, load the mpv folder in %APPDATA%\mpv (mpv.conf,
+            // input.conf and scripts) as standalone mpv does. Other modes keep config=no.
+            std::string userConfigDir;
+            if (fullUserConfig) {
+                wchar_t appData[MAX_PATH];
+                const DWORD length = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
+                if (length > 0 && length < MAX_PATH) {
+                    const std::wstring directory = std::wstring(appData, length) + L"\\mpv";
+                    const DWORD attributes = GetFileAttributesW(directory.c_str());
+                    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                        const int bytes = WideCharToMultiByte(
+                            CP_UTF8, 0, directory.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                        if (bytes > 1) {
+                            userConfigDir.resize(bytes);
+                            WideCharToMultiByte(
+                                CP_UTF8, 0, directory.c_str(), -1, &userConfigDir[0], bytes, nullptr, nullptr);
+                            userConfigDir.resize(bytes - 1);
+                        }
+                    }
+                }
+            }
+            if (userConfigDir.empty()) {
+                setMpvOptionStringLocked("config", "no");
+            } else {
+                setMpvOptionStringLocked("config-dir", userConfigDir.c_str());
+                setMpvOptionStringLocked("config", "yes");
+                setMpvOptionStringLocked("load-scripts", "yes");
+            }
             setMpvOptionStringLocked("osc", "no");
             setMpvOptionStringLocked("input-vo-keyboard", "no");
             setMpvOptionStringLocked("keep-open", "yes");

@@ -1,0 +1,41 @@
+name: Personal player build
+
+# Builds only player_bridge.dll, to drop into an existing Nuvio HTPC 1.17.1 folder.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['personal/**']
+
+permissions:
+  contents: read
+
+jobs:
+  player-bridge:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Get the WebView2 SDK
+        shell: pwsh
+        run: |
+          $version = '1.0.2903.40'
+          $dir = "$env:RUNNER_TEMP\webview2"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile "$env:RUNNER_TEMP\webview2.zip"
+          Expand-Archive "$env:RUNNER_TEMP\webview2.zip" $dir
+          "WEBVIEW2_DIR=$dir" >> $env:GITHUB_ENV
+
+      - name: Build player_bridge.dll
+        shell: pwsh
+        run: ./gradlew.bat --no-daemon :composeApp:buildWindowsPlayerBridge "-Pnuvio.webview2.dir=$env:WEBVIEW2_DIR"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: player_bridge
+          path: composeApp/build/native/windows/player_bridge.dll
+          if-no-files-found: error
