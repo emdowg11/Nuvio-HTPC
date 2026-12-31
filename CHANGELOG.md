@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Your Own mpv Folder** - with MPV configuration mode set to Full, the built-in player on Windows loads `%APPDATA%\mpv` (mpv.conf, input.conf and scripts). Keys bound in input.conf do not reach mpv yet. Not yet tried.
 - **Loop In The Player** - the player menu's Playback section has **Loop**: the file plays again from the start when it ends, and next-episode autoplay waits until Loop is turned off. It lasts until playback is closed, carrying into an episode you move to yourself. Not yet tried.
 - **Subtitles Down To The Bottom Edge** - Bottom offset (Settings > Playback and the player's subtitle style) now goes below 0, to -10, where subtitles sit on the bottom edge of the picture instead of stopping a little above it. 0 and up place subtitles exactly where they were. Not yet tried.
 - **Live TV: Try Other Playlists** - Settings > Live TV > **Try other playlists** (off by default, under Playback) carries on with the same channel from another of your playlists when a channel fails, and lists those copies under Sources in the player. A copy that failed goes to the back for 30 minutes. It can switch you to another provider, and keeps every playlist in memory while you watch. Add-on and Stalker channels also move to another copy in their own playlist now, with the setting off too. From Offrain's PR #27. The Sources key opens that list when a channel has copies or streams to choose from, and the channel list otherwise. Not yet tried.
