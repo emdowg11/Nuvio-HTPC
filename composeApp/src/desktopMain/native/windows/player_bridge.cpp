@@ -2040,7 +2040,27 @@ public:
         }
     }
 
+    // fork:personal - mpv's window here is a child window, which Windows does not send
+    // WM_DISPLAYCHANGE to, so mpv keeps the refresh rate it first read. Pass the notice on.
+    void forwardRefreshRateChange() {
+        if (!containerHwnd) return;
+        HWND mpvWindow = FindWindowExW(containerHwnd, nullptr, L"mpv", nullptr);
+        if (!mpvWindow) return;
+        MONITORINFOEXW monitor = {};
+        monitor.cbSize = sizeof(monitor);
+        if (!GetMonitorInfoW(MonitorFromWindow(mpvWindow, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+        DEVMODEW mode = {};
+        mode.dmSize = sizeof(mode);
+        if (!EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode)) return;
+        if (mode.dmDisplayFrequency == forwardedRefreshRate) return;
+        if (PostMessageW(mpvWindow, WM_DISPLAYCHANGE, mode.dmBitsPerPel,
+                         MAKELPARAM(mode.dmPelsWidth, mode.dmPelsHeight))) {
+            forwardedRefreshRate = mode.dmDisplayFrequency;
+        }
+    }
+
     void onTimer() {
+        forwardRefreshRateChange();
         if (shuttingDown.load()) return;
         checkControlsPageReady();
         layoutNativeSubviews(false);
@@ -4712,6 +4732,7 @@ private:
     // override Nuvio's built-in options. Carries the audio-passthrough and custom-options settings.
     std::vector<std::string> extraMpvOptions;
     std::unordered_set<std::string> userMpvKeys; // fork:personal
+    DWORD forwardedRefreshRate = 0; // fork:personal
     std::unordered_set<std::string> nuvioConfiguredOptions;
     bool recordNuvioConfiguredOptions = false;
     bool vsrLogActive = false;
