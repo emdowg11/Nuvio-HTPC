@@ -1,0 +1,99 @@
+name: Personal update build
+
+# Daily: if UmbraProjects has a stable release (or the personal branch has a change) that has not
+# been built yet, apply the personal player changes to it and publish player_bridge.dll as a
+# release on this fork.
+on:
+  schedule:
+    - cron: '23 14 * * *'
+  workflow_dispatch:
+  push:
+    branches: [windows-tv-adaptive]
+    paths: ['.github/workflows/personal-update.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: personal-update
+
+env:
+  UPSTREAM: UmbraProjects/Nuvio-HTPC
+  # The release the personal branch was made from, and the branch holding the changes.
+  BASE_COMMIT: 569b2510421ffbb70f86b7a850a5246947818dc9
+  PERSONAL_BRANCH: personal/1.17.1-mpv-folder
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings as stored
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Look for something new to build
+        id: check
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          change=$(git log -1 --format=%h "origin/$PERSONAL_BRANCH" -- composeApp/src)
+          name="personal-$tag-$change"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if gh release view "$name" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "$name is already built"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply the personal changes to that release
+        if: steps.check.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git diff --binary "$BASE_COMMIT" "origin/$PERSONAL_BRANCH" -- composeApp/src > "$RUNNER_TEMP/personal.patch"
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" "refs/tags/$TAG"
+          git checkout --detach FETCH_HEAD
+          git apply --3way "$RUNNER_TEMP/personal.patch"
+
+      - uses: actions/setup-java@v4
+        if: steps.check.outputs.build == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Get the WebView2 SDK
+        if: steps.check.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $version = '1.0.2903.40'
+          $dir = "$env:RUNNER_TEMP\webview2"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile "$env:RUNNER_TEMP\webview2.zip"
+          Expand-Archive "$env:RUNNER_TEMP\webview2.zip" $dir
+          "WEBVIEW2_DIR=$dir" >> $env:GITHUB_ENV
+
+      - name: Build player_bridge.dll
+        if: steps.check.outputs.build == 'true'
+        shell: pwsh
+        run: ./gradlew.bat --no-daemon :composeApp:buildWindowsPlayerBridge "-Pnuvio.webview2.dir=$env:WEBVIEW2_DIR"
+
+      - name: Publish it
+        if: steps.check.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+          NAME: ${{ steps.check.outputs.name }}
+        run: |
+          gh release create "$NAME" composeApp/build/native/windows/player_bridge.dll \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "player_bridge.dll for Nuvio HTPC $TAG" \
+            --notes "Only for Nuvio HTPC $TAG. Update Nuvio to that version, close it, then replace player_bridge.dll (keep the official one as a backup)."
