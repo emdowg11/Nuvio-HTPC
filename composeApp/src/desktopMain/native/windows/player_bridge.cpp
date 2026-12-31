@@ -4711,6 +4711,7 @@ private:
     // User's desktop mpv options ("key=value"), applied just before mpv_initialize so they
     // override Nuvio's built-in options. Carries the audio-passthrough and custom-options settings.
     std::vector<std::string> extraMpvOptions;
+    std::unordered_set<std::string> userMpvKeys; // fork:personal
     std::unordered_set<std::string> nuvioConfiguredOptions;
     bool recordNuvioConfiguredOptions = false;
     bool vsrLogActive = false;
@@ -5355,25 +5356,7 @@ private:
             // Required for safe ownership of an embedded mpv surface in Nuvio.
             // fork:personal - in Full mode, load the mpv folder in %APPDATA%\mpv (mpv.conf,
             // input.conf and scripts) as standalone mpv does. Other modes keep config=no.
-            std::string userConfigDir;
-            if (fullUserConfig) {
-                wchar_t appData[MAX_PATH];
-                const DWORD length = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
-                if (length > 0 && length < MAX_PATH) {
-                    const std::wstring directory = std::wstring(appData, length) + L"\\mpv";
-                    const DWORD attributes = GetFileAttributesW(directory.c_str());
-                    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                        const int bytes = WideCharToMultiByte(
-                            CP_UTF8, 0, directory.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                        if (bytes > 1) {
-                            userConfigDir.resize(bytes);
-                            WideCharToMultiByte(
-                                CP_UTF8, 0, directory.c_str(), -1, &userConfigDir[0], bytes, nullptr, nullptr);
-                            userConfigDir.resize(bytes - 1);
-                        }
-                    }
-                }
-            }
+            const std::string userConfigDir = fullUserConfig ? toUtf8(userMpvDirectory()) : std::string();
             if (userConfigDir.empty()) {
                 setMpvOptionStringLocked("config", "no");
             } else {
@@ -5927,10 +5910,86 @@ private:
         droppedFilePaths.insert(droppedFilePaths.end(), paths.begin(), paths.end());
     }
 
+    // fork:personal - the mpv folder standalone mpv uses, or empty when there is none.
+    static std::wstring userMpvDirectory() {
+        wchar_t appData[MAX_PATH];
+        const DWORD length = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH) return std::wstring();
+        const std::wstring directory = std::wstring(appData, length) + L"\\mpv";
+        const DWORD attributes = GetFileAttributesW(directory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            return std::wstring();
+        }
+        return directory;
+    }
+
+    // fork:personal - in Full mode the player page hands every key named in input.conf to mpv.
+    // Injected once the page is ready, so a reloaded page gets it again.
+    void installUserMpvKeys() {
+        if (passiveSurface || !webView) return;
+        if (std::find(extraMpvOptions.begin(), extraMpvOptions.end(), "@nuvio-config-mode=full") ==
+            extraMpvOptions.end()) return;
+        const std::wstring directory = userMpvDirectory();
+        if (directory.empty()) return;
+        std::ifstream inputConf(directory + L"\\input.conf");
+        std::string list;
+        std::string line;
+        userMpvKeys.clear();
+        while (std::getline(inputConf, line)) {
+            if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
+            std::istringstream words(line);
+            std::string key;
+            if (!(words >> key) || key[0] == '#') continue;
+            if (!userMpvKeys.insert(key).second) continue;
+            if (!list.empty()) list += ',';
+            list += '"';
+            for (char c : key) {
+                if (c == '"' || c == '\\') list += '\\';
+                list += c;
+            }
+            list += '"';
+        }
+        if (userMpvKeys.empty()) return;
+        const std::string script = "(() => { const keys = new Set([" + list + "]);" + R"JS(
+  if (window.__nuvioUserMpvKeys) return;
+  window.__nuvioUserMpvKeys = true;
+  window.addEventListener("keydown", event => {
+    if (event.metaKey) return;
+    const target = event.target;
+    if (target && target.closest && target.closest("input, textarea, select, [contenteditable]")) return;
+    if (typeof activeModal !== "undefined" && activeModal) return;
+    let key = event.key === " " ? "SPACE" : event.key === "#" ? "SHARP" : event.key;
+    const functionKey = /^F[0-9]{1,2}$/.test(key);
+    if (key.length !== 1 && key !== "SPACE" && key !== "SHARP" && !functionKey) return;
+    if (functionKey && event.shiftKey) key = "Shift+" + key;
+    if (event.altKey) key = "Alt+" + key;
+    if (event.ctrlKey) key = "Ctrl+" + key;
+    if (!keys.has(key)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) window.chrome.webview.postMessage({ type: "userMpvKey", key: key });
+  }, true);
+})();)JS";
+        webView->ExecuteScript(toWide(script).c_str(), nullptr);
+    }
+
     void handleWebMessage(const std::wstring &messageJson) {
         std::string type = extractJsonString(messageJson, L"type");
         if (type.empty()) return;
         double value = extractJsonNumber(messageJson, L"value", 0.0);
+
+        // fork:personal - see installUserMpvKeys. "keypress" runs the input.conf binding.
+        if (type == "controlsReady") installUserMpvKeys();
+        if (type == "userMpvKey") {
+            const std::string key = extractJsonString(messageJson, L"key");
+            if (userMpvKeys.count(key) == 0) return;
+            std::lock_guard<std::mutex> lock(mpvMutex);
+            if (mpv) {
+                const char *keypress[] = {"keypress", key.c_str(), nullptr};
+                mpvApi().command(mpv, keypress);
+            }
+            return;
+        }
 
         if (type == "heroTrailerReclaimFocus") {
             // Fired by the trailer chrome (controls.js) when a mute/volume interaction ends.
